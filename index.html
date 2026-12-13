@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Talk Bounce</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;background:#1b1a2b;color:#eceaff;font:15px system-ui,sans-serif;overflow:hidden}
+body.green{background:#00ff00}
+#stage{flex:1;min-height:0;position:relative}
+#stage img{position:absolute;inset:5%;width:90%;height:90%;object-fit:contain;transform-origin:50% 100%;will-change:transform,opacity,filter}
+#panel{background:#2a2842;padding:14px 16px;display:flex;flex-wrap:wrap;gap:12px 20px;justify-content:center;align-items:center;max-height:45vh;overflow:auto}
+.clean #panel{display:none}
+label{display:flex;gap:8px;align-items:center}
+input[type=file]{max-width:200px}
+button{border:0;border-radius:99px;padding:10px 20px;font:600 15px system-ui;background:#b6a8f5;color:#1b1a2b;cursor:pointer}
+#meter{width:120px;height:8px;border-radius:9px;background:#45436a;overflow:hidden}#meter i{display:block;height:100%;width:0;background:#9fdcc0}
+#note{width:100%;text-align:center;color:#aeabd0}
+</style>
+</head>
+<body>
+<div id="stage"><img id="idle" alt="Quiet avatar"><img id="talk" alt="Talking avatar"></div>
+<div id="panel">
+  <button id="mic">Start microphone</button><div id="meter"><i></i></div>
+  <label>Quiet image <input type="file" id="f-idle" accept="image/*"></label>
+  <label>Talking image <input type="file" id="f-talk" accept="image/*"></label>
+  <label>Sensitivity <input type="range" id="sens" min="1" max="100" value="55"></label>
+  <label>Bounce <input type="range" id="bounce" min="0" max="100" value="45"></label>
+  <label><input type="checkbox" id="dim" checked> Dim when quiet</label>
+  <label><input type="checkbox" id="green"> Green screen</label>
+  <button id="hide">Hide controls</button>
+  <div id="note">Double-click the avatar to show or hide controls.</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const store={get(k){try{return localStorage.getItem('tb-'+k)}catch(e){return null}},set(k,v){try{localStorage.setItem('tb-'+k,v);return true}catch(e){return false}}};
+const face=m=>'data:image/svg+xml,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><path d="M30 190C10 90 45 30 100 30s90 60 70 160Z" fill="#c3b1f0"/><circle cx="75" cy="100" r="9" fill="#3c3a5c"/><circle cx="125" cy="100" r="9" fill="#3c3a5c"/>${m?'<ellipse cx="100" cy="135" rx="18" ry="16" fill="#3c3a5c"/>':'<path d="M85 132q15 10 30 0" stroke="#3c3a5c" stroke-width="6" fill="none" stroke-linecap="round"/>'}</svg>`);
+for(const [k,m] of [['idle',0],['talk',1]]){
+  $(k).src=store.get(k)||face(m);
+  $('f-'+k).onchange=e=>{
+    const f=e.target.files[0];if(!f)return;const url=URL.createObjectURL(f),im=new Image();
+    im.onload=()=>{const s=Math.min(1,700/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=im.width*s;c.height=im.height*s;c.getContext('2d').drawImage(im,0,0,c.width,c.height);const d=c.toDataURL('image/png');$(k).src=d;URL.revokeObjectURL(url);
+      if(!store.set(k,d))$('note').textContent='Image loaded, but it is too big to remember after closing.'};
+    im.onerror=()=>$('note').textContent='That file could not be read. Try a PNG.';
+    im.src=url;
+  };
+}
+for(const k of['sens','bounce']){if(store.get(k))$(k).value=store.get(k);$(k).oninput=()=>store.set(k,$(k).value)}
+for(const k of['dim','green']){if(store.get(k))$(k).checked=store.get(k)==='1';$(k).onchange=()=>{store.set(k,$(k).checked?'1':'0');document.body.classList.toggle('green',$('green').checked)}}
+document.body.classList.toggle('green',$('green').checked);
+const toggle=()=>document.body.classList.toggle('clean');
+$('hide').onclick=toggle;$('stage').ondblclick=toggle;
+let an,data,ac;
+$('mic').onclick=async()=>{
+  if(an){ac.resume();return}
+  try{const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+    ac=new AudioContext();an=ac.createAnalyser();an.fftSize=1024;ac.createMediaStreamSource(st).connect(an);data=new Float32Array(an.fftSize);
+    $('mic').textContent='Microphone on';
+  }catch(e){$('note').textContent='Microphone blocked. Allow it in the browser and open this page over https.'}
+};
+let y=0,v=0,mix=0,last=performance.now(),until=0,was=false,acc=0;
+function frame(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;
+  let level=0;
+  if(an){an.getFloatTimeDomainData(data);let s=0;for(const x of data)s+=x*x;level=Math.sqrt(s/data.length)}
+  const th=.005+(100-$('sens').value)*.0009;
+  if(level>th)until=now+180;
+  const on=now<until;
+  if(on&&!was)v-=$('bounce').value*6;
+  was=on;
+  acc+=dt;while(acc>1/240){v+=(-260*y-18*v)/240;y+=v/240;acc-=1/240}
+  mix+=((on?1:0)-mix)*(1-Math.exp(-dt*22));
+  const breathe=Math.sin(now/650)*.008,squash=Math.max(-.05,Math.min(.05,v*.00012));
+  const t=`translateY(${y}px) scale(${1+squash-breathe},${1-squash+breathe})`;
+  const light=$('dim').checked?.55+.45*mix:1;
+  for(const k of['idle','talk']){$(k).style.transform=t;$(k).style.filter=`brightness(${light})`}
+  $('talk').style.opacity=Math.min(1,mix*2);$('idle').style.opacity=Math.min(1,(1-mix)*2);
+  document.querySelector('#meter i').style.width=Math.min(100,level/th*50)+'%';
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
